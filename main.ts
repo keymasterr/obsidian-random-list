@@ -143,6 +143,8 @@ interface PickModalOptions {
 	includeDone: boolean;
 	addDoneTimestamp: boolean;
 	noRepeat: boolean;
+	bellCurve: DiceSpec | null;
+	weightedHierarchy: boolean;
 	sourcePath: string;
 	// Resolves false when the note moved on and nothing was written
 	onToggleDone: (item: ListItem, markDone: boolean) => Promise<boolean>;
@@ -155,6 +157,8 @@ class RandomPickModal extends Modal {
 	private includeDone: boolean;
 	private addDoneTimestamp: boolean;
 	private noRepeat: boolean;
+	private bellCurve: DiceSpec | null;
+	private weightedHierarchy: boolean;
 	// Items already shown in the current cycle, by line index
 	private seen = new Set<number>();
 	private onToggleDone: (item: ListItem, markDone: boolean) => Promise<boolean>;
@@ -175,6 +179,8 @@ class RandomPickModal extends Modal {
 		this.includeDone      = opts.includeDone;
 		this.addDoneTimestamp = opts.addDoneTimestamp;
 		this.noRepeat         = opts.noRepeat;
+		this.bellCurve        = opts.bellCurve;
+		this.weightedHierarchy = opts.weightedHierarchy;
 		this.scopeHeading     = opts.scopeHeading;
 		this.sourcePath       = opts.sourcePath;
 		this.onToggleDone     = opts.onToggleDone;
@@ -192,6 +198,14 @@ class RandomPickModal extends Modal {
 	// Returns null when pool is empty
 	private pick(exclude: ListItem | null): ListItem | null {
 		if (this.pool.length === 0) return null;
+
+		if (this.bellCurve) {
+			const roll = rollDice(this.bellCurve);
+			const firstTotal = this.bellCurve.count + this.bellCurve.modifier;
+			return this.pool[roll.total - firstTotal] ?? this.pool[0];
+		}
+
+		if (this.weightedHierarchy) return this.pickWeighted();
 
 		if (this.noRepeat) {
 			let candidates = this.pool.filter(i => !this.seen.has(i.lineIndex));
@@ -212,6 +226,29 @@ class RandomPickModal extends Modal {
 			: this.pool;
 		const source = candidates.length > 0 ? candidates : this.pool;
 		return source[Math.floor(Math.random() * source.length)];
+	}
+
+	private pickWeighted(): ListItem {
+		const availableLines = new Set(this.pool.map(item => item.lineIndex));
+		let candidates = this.pool.filter(item =>
+			item.parentLineIndex === null || !availableLines.has(item.parentLineIndex));
+		while (true) {
+			const picked = this.pickWeightedSibling(candidates);
+			const children = this.pool.filter(item => item.parentLineIndex === picked.lineIndex);
+			if (children.length === 0) return picked;
+			candidates = children;
+		}
+	}
+
+	private pickWeightedSibling(candidates: ListItem[]): ListItem {
+		const total = candidates.reduce((sum, item) => sum + (item.weight ?? 1), 0);
+		if (total <= 0) return candidates[0];
+		let cursor = Math.random() * total;
+		for (const item of candidates) {
+			cursor -= item.weight ?? 1;
+			if (cursor < 0) return item;
+		}
+		return candidates[candidates.length - 1];
 	}
 
 	onOpen() {
@@ -498,14 +535,15 @@ class RndWidget extends WidgetType {
 		private readonly plugin: RandomListPlugin,
 		private readonly lineIndex: number,
 		private readonly flagsRaw: string | undefined,
-		private readonly dice: DiceSpec | null
+		private readonly dice: DiceSpec | null,
+		private readonly bellCurve: boolean
 	) { super(); }
 
 	toDOM(): HTMLElement {
 		const btn = createEl("button");
 		btn.className = "clickable-icon rnd-trigger";
 
-		if (this.dice) {
+		if (this.dice && !this.bellCurve) {
 			btn.setAttribute("aria-label", `Roll ${this.dice.notation}`);
 			this.plugin.renderDiceButtonContent(btn, this.dice.notation);
 		} else {
@@ -524,10 +562,11 @@ class RndWidget extends WidgetType {
 		btn.addEventListener("click", (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			if (this.dice) {
+			if (this.dice && !this.bellCurve) {
 				this.plugin.openDiceModal(this.dice);
 			} else {
-				void this.plugin.openModal(this.lineIndex, this.flagsRaw);
+				void this.plugin.openModal(this.lineIndex, this.flagsRaw,
+					this.bellCurve ? this.dice : null);
 			}
 		});
 
@@ -538,6 +577,7 @@ class RndWidget extends WidgetType {
 		return other.lineIndex === this.lineIndex &&
 		       other.flagsRaw === this.flagsRaw &&
 		       other.dice?.raw === this.dice?.raw &&
+		       other.bellCurve === this.bellCurve &&
 		       other.plugin.getButtonText() === this.plugin.getButtonText() &&
 		       other.plugin.settingsVersion === this.plugin.settingsVersion;
 	}
@@ -553,6 +593,7 @@ interface FoundToken {
 	to: number;
 	flagsRaw: string | undefined;
 	dice: DiceSpec | null;
+	bellCurve: boolean;
 }
 
 function buildRndDecorations(
@@ -598,7 +639,10 @@ function buildRndDecorations(
 				const cursorInside = selRanges.some(r => r.from <= tokenTo && r.to >= tokenFrom);
 				if (cursorInside) continue;
 
-				found.push({ line: i, from: tokenFrom, to: tokenTo, flagsRaw: match[1], dice });
+				found.push({
+					line: i, from: tokenFrom, to: tokenTo, flagsRaw: match[1], dice,
+					bellCurve: parseRndFlags(match[1]).bellCurve === true,
+				});
 			}
 		}
 	}
@@ -609,7 +653,7 @@ function buildRndDecorations(
 	for (const m of found) {
 		if (skip[m.line - 1]) continue;
 		builder.add(m.from, m.to, Decoration.replace({
-			widget: new RndWidget(plugin, m.line - 1, m.flagsRaw, m.dice),
+			widget: new RndWidget(plugin, m.line - 1, m.flagsRaw, m.dice, m.bellCurve),
 		}));
 	}
 	return builder.finish();
@@ -874,23 +918,35 @@ export default class RandomListPlugin extends Plugin {
 		new DiceRollModal(this.app, dice).open();
 	}
 
+	private bellCurveItemCount(dice: DiceSpec): number {
+		return dice.count * (dice.sides - 1) + 1;
+	}
+
 	// ── Open modal (CM6 path) ─────────────────────────────────────────────────
 
-	async openModal(triggerLineIndex: number, flagsRaw?: string) {
+	async openModal(triggerLineIndex: number, flagsRaw?: string, dice: DiceSpec | null = null) {
 		const activeFile = this.app.workspace.getActiveFile();
 		if (!activeFile) { new Notice("No active file."); return; }
 		const content = await this.app.vault.read(activeFile);
-		this.showModal(content.split("\n"), triggerLineIndex, activeFile, parseRndFlags(flagsRaw));
+		this.showModal(content.split("\n"), triggerLineIndex, activeFile, parseRndFlags(flagsRaw), dice);
 	}
 
-	private showModal(lines: string[], triggerLineIndex: number, file: TFile, overrides: RndOverrides = {}) {
+	private showModal(lines: string[], triggerLineIndex: number, file: TFile, overrides: RndOverrides = {}, dice: DiceSpec | null = null) {
 		const includeDone      = overrides.includeDone      ?? this.settings.includeDone;
 		const addDoneTimestamp = overrides.addDoneTimestamp ?? this.settings.addDoneTimestamp;
 		const noRepeat         = overrides.noRepeat         ?? this.settings.noRepeatUntilExhausted;
 		const nesting          = overrides.nesting          ?? this.settings.nestingMode;
 
 		const { start, end } = getScopeLines(lines, triggerLineIndex);
-		const items = extractListItems(lines, start, end, includeDone, nesting);
+		const scopedItems = extractListItems(lines, start, end, includeDone, "all");
+		const weightedHierarchy = !overrides.bellCurve && scopedItems.some(item => item.weight !== null);
+		const items = weightedHierarchy
+			? scopedItems
+			: extractListItems(lines, start, end, includeDone, nesting);
+		if (overrides.bellCurve && dice && items.length !== this.bellCurveItemCount(dice)) {
+			new Notice(`Bell curve ${dice.notation} needs exactly ${this.bellCurveItemCount(dice)} eligible list items; found ${items.length}.`);
+			return;
+		}
 
 		if (items.length === 0) {
 			new Notice("No list items found in scope.");
@@ -903,6 +959,8 @@ export default class RandomListPlugin extends Plugin {
 			includeDone,
 			addDoneTimestamp,
 			noRepeat,
+			bellCurve: overrides.bellCurve && dice ? dice : null,
+			weightedHierarchy,
 			sourcePath: file.path,
 			onToggleDone: (item, markDone) => this.toggleItemDone(file, item, markDone, addDoneTimestamp),
 		}).open();
@@ -929,6 +987,8 @@ export default class RandomListPlugin extends Plugin {
 			includeDone: this.settings.includeDone,
 			addDoneTimestamp: this.settings.addDoneTimestamp,
 			noRepeat: this.settings.noRepeatUntilExhausted,
+			bellCurve: null,
+			weightedHierarchy: false,
 			sourcePath: file.path,
 			onToggleDone: (item, markDone) =>
 				this.toggleItemDone(file, item, markDone, this.settings.addDoneTimestamp),
@@ -994,8 +1054,9 @@ export default class RandomListPlugin extends Plugin {
 
 			const tokenEnd = match.index + match[0].length;
 			const dice     = parseDiceSuffix(text.slice(tokenEnd));
+			const bellCurve = parseRndFlags(match[1]).bellCurve === true;
 
-			frag.appendChild(this.createReadingBtn(ctx, counter.value, match[1], dice));
+			frag.appendChild(this.createReadingBtn(ctx, counter.value, match[1], dice, bellCurve));
 
 			lastIndex = tokenEnd + (dice ? dice.raw.length : 0);
 			matchRe.lastIndex = lastIndex;
@@ -1007,12 +1068,12 @@ export default class RandomListPlugin extends Plugin {
 		parent.replaceChild(frag, textNode);
 	}
 
-	private createReadingBtn(ctx: MarkdownPostProcessorContext, occurrenceIndex: number, flagsRaw: string | undefined, dice: DiceSpec | null): HTMLElement {
+	private createReadingBtn(ctx: MarkdownPostProcessorContext, occurrenceIndex: number, flagsRaw: string | undefined, dice: DiceSpec | null, bellCurve = false): HTMLElement {
 		const btn = createEl("button");
 		btn.className = "clickable-icon rnd-trigger";
 
 		// A dice roll needs no list and no scope, so it never reads the note back
-		if (dice) {
+		if (dice && !bellCurve) {
 			btn.setAttribute("aria-label", `Roll ${dice.notation}`);
 			this.renderDiceButtonContent(btn, dice.notation);
 			btn.addEventListener("click", (e) => {
@@ -1040,7 +1101,7 @@ export default class RandomListPlugin extends Plugin {
 				const lineEnd     = sectionInfo?.lineEnd   ?? lines.length - 1;
 				const triggerLine = findTokenLine(lines, lineStart, lineEnd, occurrenceIndex);
 
-				this.showModal(lines, triggerLine, file, parseRndFlags(flagsRaw));
+				this.showModal(lines, triggerLine, file, parseRndFlags(flagsRaw), bellCurve ? dice : null);
 			})();
 		});
 

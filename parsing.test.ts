@@ -54,6 +54,13 @@ describe("parseListLine", () => {
 		}
 	});
 
+	it("parses and removes relative weights", () => {
+		assert.equal(parseListLine("- {0.2} Decimal")?.weight, 0.2);
+		assert.equal(parseListLine("- {1/2} Fraction")?.weight, 0.5);
+		assert.equal(parseListLine("- {30%} Percent")?.weight, 0.3);
+		assert.equal(parseListLine("- {30%} Percent")?.text, "Percent");
+	});
+
 	it("does not mistake a bracketed word for a checkbox", () => {
 		assert.equal(parseListLine("- [ohno] text")?.isCheckbox, false);
 		assert.equal(parseListLine("- [ohno] text")?.text, "[ohno] text");
@@ -236,7 +243,7 @@ describe("rewriteDoneState", () => {
 
 describe("lineMatchesItem", () => {
 	const item = {
-		text: "Pizza", lineIndex: 3, isCheckbox: false, isDone: false,
+		text: "Pizza", weight: null, lineIndex: 3, parentLineIndex: null, isCheckbox: false, isDone: false,
 		orderedNumber: null, depth: 0, isLeaf: true, parents: [],
 	};
 
@@ -273,6 +280,11 @@ describe("parseRndFlags", () => {
 	it("ignores whitespace, case and unknown flags", () => {
 		assert.deepEqual(parseRndFlags(" DONE , wat "), { includeDone: true });
 		assert.deepEqual(parseRndFlags(undefined), {});
+	});
+
+	it("reads bell-curve flags", () => {
+		assert.deepEqual(parseRndFlags("bell"), { bellCurve: true });
+		assert.deepEqual(parseRndFlags("bell,nobell"), { bellCurve: false });
 	});
 });
 

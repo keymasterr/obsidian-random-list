@@ -8,6 +8,8 @@ An [Obsidian](https://obsidian.md) plugin that picks a random item from a list i
 - [What counts as a list item](#what-counts-as-a-list-item)
 - [Nested lists](#nested-lists)
 - [Dice rolls](#dice-rolls)
+- [Bell-curve tables](#bell-curve-tables)
+- [Weighted nested tables](#weighted-nested-tables)
 - [Scoping](#scoping)
 - [Checkbox lists](#checkbox-lists)
 - [Ordered lists](#ordered-lists)
@@ -125,6 +127,53 @@ Sides go high enough that a die doubles as a draw: `{{rnd}}d4127` picks a number
 
 Two things to know before leaning on it for anything public. Rolls are independent, so the same number can come up twice in a row — reroll if it does. And the result comes from the browser's ordinary random number generator: statistically fine, but not something you can publish or have anyone else reproduce. If a draw needs to be *demonstrably* fair to other people, use a service built for that, such as [random.org](https://www.random.org/).
 
+### Bell-curve tables
+
+Add the `bell` flag to a dice token when you want a list picked according to a dice-sum distribution instead of choosing every item with equal probability:
+
+```markdown
+{{rnd:bell}}2d6
+
+- Very unlikely
+- Unlikely
+- Less likely
+- Somewhat unlikely
+- Slightly unlikely
+- Average
+- Slightly likely
+- Somewhat likely
+- More likely
+- Likely
+- Very likely
+```
+
+The 11 eligible list items correspond in order to totals 2 through 12. The middle entries are therefore more likely, just as they are when rolling two six-sided dice. The list must contain exactly one eligible item for every possible total; for example, `3d6` needs 16 items. Modifiers change the displayed totals but not the number of required items. Bell-curve tables use the dice distribution directly, so **No repeats until all shown** does not apply to them.
+
+## Weighted nested tables
+
+For more flexible tables, put a relative weight at the start of an item. Decimal weights, fractions, and percentages are supported:
+
+```markdown
+{{rnd}}
+
+- {0.2} Option 1
+- {1/2} Option 2
+- {30%} Option 3
+  - {90%} 3-1
+  - {0.1} 3-2
+```
+
+When any item in a scope has a weight, the plugin rolls hierarchically: it
+chooses among the top-level items, then among the selected item's children,
+continuing until it reaches an item without children. Weights are relative and
+are normalized among siblings, so they do not need to add up to 1. An unweighted
+sibling has a default weight of 1. The selected result shows its parent path,
+such as `Option 3` followed by `3-1`.
+
+Weighted tables use the dice distribution directly and therefore ignore **No
+repeats until all shown**. Existing unweighted nested lists continue to use the
+selected **Nested items** setting.
+
 ## Scoping
 
 `{{rnd}}` draws only from the list below it, scoped by headings — never from above it.
@@ -225,6 +274,7 @@ Override `Include done items`, `Nested items`, `No repeats until all shown` or `
 {{rnd:depth-leaves}} — pick only innermost items, for this button
 {{rnd:depth-top}}    — pick only top-level items, for this button
 {{rnd:depth-all}}    — pick every item at any depth, for this button
+{{rnd:bell}}2d6      — use a dice-sum bell curve to choose from the list
 {{rnd:done,ts}}      — combine flags with a comma
 ```
 

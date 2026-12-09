@@ -21,7 +21,9 @@ export function stripTimestamp(line: string): string {
 
 export interface ListItem {
 	text: string;             // item text without bullet/number/checkbox prefix
+	weight: number | null;    // optional relative weight from a leading {number}, {fraction}, or {percent}
 	lineIndex: number;
+	parentLineIndex: number | null;
 	isCheckbox: boolean;
 	isDone: boolean;
 	orderedNumber: number | null;
@@ -38,6 +40,7 @@ export type NestingMode = "all" | "top" | "leaves";
 export interface ParsedListLine {
 	indent: string;
 	text: string;
+	weight: number | null;
 	isCheckbox: boolean;
 	isDone: boolean;
 	isOrdered: boolean;
@@ -73,6 +76,7 @@ export interface RndOverrides {
 	addDoneTimestamp?: boolean;
 	noRepeat?: boolean;
 	nesting?: NestingMode;
+	bellCurve?: boolean;
 }
 
 // Parses the comma-separated flags from a {{rnd:flags}} match.
@@ -95,6 +99,8 @@ export function parseRndFlags(raw: string | undefined): RndOverrides {
 			case "depth-all":    overrides.nesting = "all";    break;
 			case "depth-top":    overrides.nesting = "top";    break;
 			case "depth-leaves": overrides.nesting = "leaves"; break;
+			case "bell":     overrides.bellCurve = true;  break;
+			case "nobell":   overrides.bellCurve = false; break;
 			// unrecognized flags are silently ignored
 		}
 	}
@@ -135,13 +141,29 @@ export function parseListLine(line: string): ParsedListLine | null {
 	const checkboxChar = m[3];
 	const isCheckbox   = checkboxChar !== undefined;
 
+	const weighted = /^\{\s*(?:(\d+(?:\.\d+)?)\s*%|(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?))\s*\}\s+(.+)$/.exec(m[4].trim());
+	let text = m[4].trim();
+	let weight: number | null = null;
+	if (weighted) {
+		const percent = weighted[1] !== undefined;
+		const fraction = weighted[2] !== undefined;
+		const numerator = parseFloat(percent ? weighted[1] : fraction ? weighted[2] : weighted[4]);
+		const denominator = percent ? 100 : fraction ? parseFloat(weighted[3]) : 1;
+		const value = numerator / denominator;
+		if (Number.isFinite(value) && value >= 0) {
+			weight = value;
+			text = weighted[5] ?? "";
+		}
+	}
+
 	return {
 		indent:    m[1],
 		isOrdered: m[2] !== undefined,
 		isCheckbox,
 		// Only x/X count as done — other custom states are still open items
 		isDone:    isCheckbox && checkboxChar.toLowerCase() === "x",
-		text:      m[4].trim(),
+		text,
+		weight,
 	};
 }
 
@@ -275,7 +297,7 @@ export function extractListItems(
 	// and its dishes would be promoted to top level.
 	const all: ListItem[] = [];
 	// Indent width and text of each open ancestor, innermost last
-	const stack: { width: number; text: string }[] = [];
+	const stack: { width: number; text: string; lineIndex: number }[] = [];
 	// Running position of each ordered run, keyed by indent width. Counting
 	// forward keeps this linear; walking back from every item to the head of its
 	// list made a long numbered list quadratic.
@@ -310,7 +332,9 @@ export function extractListItems(
 
 		all.push({
 			text:       parsed.text,
+			weight:     parsed.weight,
 			lineIndex:  i,
+			parentLineIndex: stack.length > 0 ? stack[stack.length - 1].lineIndex : null,
 			isCheckbox: parsed.isCheckbox,
 			isDone:     parsed.isDone,
 			orderedNumber,
@@ -318,7 +342,7 @@ export function extractListItems(
 			isLeaf:     true, // provisional; settled in the pass below
 			parents:    stack.map(a => stripMarkdown(a.text)),
 		});
-		stack.push({ width, text: parsed.text });
+		stack.push({ width, text: parsed.text, lineIndex: i });
 	}
 
 	// An item is a leaf when nothing more deeply nested follows it
